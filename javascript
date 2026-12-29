@@ -1,8 +1,28 @@
-const savedConfig = JSON.stringify({
-  apiKey: "YOUR_API_KEY",
-  authDomain: "YOUR_PROJECT.firebaseapp.com",
-  projectId: "YOUR_PROJECT_ID",
-  storageBucket: "YOUR_PROJECT.appspot.com",
-  messagingSenderId: "YOUR_SENDER_ID",
-  appId: "YOUR_APP_ID"
-});
+
+const CACHE_KEY = 'gitchat_messages_cache';
+
+// 1. دالة حفظ الرسائل في التخزين المؤقت
+function saveToCache(channel, messages) {
+  try {
+    const allCache = JSON.parse(localStorage.getItem(CACHE_KEY)) || {};
+    allCache[channel] = messages;
+    localStorage.setItem(CACHE_KEY, JSON.stringify(allCache));
+  } catch (e) {
+    console.error('فشل الحفظ في التخزين المؤقت:', e);
+  }
+}
+
+// 2. دالة جلب الرسائل من التخزين المؤقت
+function getFromCache(channel) {
+  try {
+    const allCache = JSON.parse(localStorage.getItem(CACHE_KEY)) || {};
+    return allCache[channel] || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// 3. دالة مسح التخزين المؤقت (عند الحاجة)
+function clearChatCache() {
+  localStorage.removeItem(CACHE_KEY);
+}
