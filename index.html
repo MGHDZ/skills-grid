@@ -21,6 +21,7 @@
       --accent-green: #238636;
       --accent-green-hover: #2ea043;
       --accent-purple: #8957e5;
+      --accent-red: #da3633;
       --msg-out: linear-gradient(135deg, #1f6feb 0%, #388bfd 100%);
       --msg-in: #21262d;
     }
@@ -138,7 +139,7 @@
       background-color: #0d111780;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
     }
 
     .user-info-row {
@@ -178,7 +179,7 @@
       padding: 8px 12px;
       border-radius: 6px;
       cursor: pointer;
-      font-size: 0.85rem;
+      font-size: 0.82rem;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -189,6 +190,16 @@
     .btn-config:hover {
       border-color: #8b949e;
       background-color: #30363d;
+    }
+
+    .btn-clear-cache {
+      color: #ff7b72;
+      border-color: rgba(218, 54, 51, 0.4);
+    }
+
+    .btn-clear-cache:hover {
+      background-color: rgba(218, 54, 51, 0.15);
+      border-color: var(--accent-red);
     }
 
     /* منطقة المحادثة */
@@ -438,7 +449,7 @@
           </svg>
           <span>GitChat</span>
         </div>
-        <span class="status-badge" id="connection-badge">وضع التجربة</span>
+        <span class="status-badge" id="connection-badge">تخزين محلي</span>
       </div>
 
       <div class="channels-section">
@@ -461,6 +472,9 @@
         </div>
         <button class="btn-config" id="open-config-btn">
           ⚙️ ربط قاعدة بيانات Firebase
+        </button>
+        <button class="btn-config btn-clear-cache" id="clear-cache-btn">
+          🗑️ مسح التخزين المؤقت
         </button>
       </div>
     </aside>
@@ -513,4 +527,236 @@
 
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-    import { getFirestore, collection, addDoc, query, where, orderBy, onSnapshot, server
+    import { getFirestore, collection, addDoc, query, where, orderBy, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+
+    const CACHE_KEY = 'gitchat_messages_cache';
+    const USER_KEY = 'gitchat_saved_username';
+    const CONFIG_KEY = 'gitchat_firebase_config';
+
+    let currentChannel = 'general';
+    let db = null;
+    let unsubscribe = null;
+
+    // رسائل افتراضية عند التشغيل لأول مرة
+    const defaultDemoMessages = {
+      'general': [
+        { user: 'أحمد_المطور', text: 'أهلاً بالجميع في منصة GitChat! جميع الرسائل هنا تُحفظ تلقائياً في التخزين المؤقت.', time: '10:30 ص' },
+        { user: 'سارة_كود', text: 'تصميم مستوحى من GitHub Dark Mode ويعمل بسلاسة تامة على GitHub Pages.', time: '10:32 ص' }
+      ],
+      'github-help': [
+        { user: 'عمر_تقني', text: 'لربط قاعدة بيانات سحابية حقيقية، اضغط على زر "ربط قاعدة بيانات Firebase" في القائمة الجانبية.', time: '11:00 ص' }
+      ],
+      'showcase': [
+        { user: 'خالد_JS', text: 'أطلقت للتو مكتبة مفتوحة المصدر للتعامل مع التواريخ الهجرية!', time: '01:15 م' }
+      ]
+    };
+
+    const messagesContainer = document.getElementById('messages-container');
+    const chatForm = document.getElementById('chat-form');
+    const messageInput = document.getElementById('message-input');
+    const usernameInput = document.getElementById('username-input');
+    const userAvatar = document.getElementById('user-avatar');
+    const connectionBadge = document.getElementById('connection-badge');
+
+    // --- دوال التخزين المؤقت (Caching) ---
+    function saveToCache(channel, messages) {
+      try {
+        const allCache = JSON.parse(localStorage.getItem(CACHE_KEY)) || {};
+        allCache[channel] = messages;
+        localStorage.setItem(CACHE_KEY, JSON.stringify(allCache));
+      } catch (e) {
+        console.error('فشل الحفظ في التخزين المؤقت:', e);
+      }
+    }
+
+    function getFromCache(channel) {
+      try {
+        const allCache = JSON.parse(localStorage.getItem(CACHE_KEY)) || {};
+        return allCache[channel] || null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    // زر مسح التخزين المؤقت
+    document.getElementById('clear-cache-btn').addEventListener('click', () => {
+      if (confirm('هل تريد مسح جميع الرسائل المحفوظة مؤقتاً في المتصفح؟')) {
+        localStorage.removeItem(CACHE_KEY);
+        loadMessages();
+      }
+    });
+
+    // استرجاع وحفظ اسم المستخدم في التخزين المؤقت
+    const savedUsername = localStorage.getItem(USER_KEY);
+    if (savedUsername) {
+      usernameInput.value = savedUsername;
+      userAvatar.textContent = savedUsername[0].toUpperCase();
+    }
+
+    usernameInput.addEventListener('input', () => {
+      const val = usernameInput.value.trim();
+      userAvatar.textContent = val ? val[0].toUpperCase() : 'م';
+      localStorage.setItem(USER_KEY, val);
+    });
+
+    // التنقل بين القنوات
+    document.querySelectorAll('.channel-item').forEach(item => {
+      item.addEventListener('click', () => {
+        document.querySelectorAll('.channel-item').forEach(i => i.classList.remove('active'));
+        item.classList.add('active');
+        currentChannel = item.dataset.channel;
+        document.getElementById('current-channel-title').textContent = item.textContent.trim();
+        document.getElementById('current-channel-desc').textContent = item.dataset.desc;
+        document.getElementById('sidebar').classList.remove('open');
+        loadMessages();
+      });
+    });
+
+    // قائمة الجوال
+    document.getElementById('mobile-menu-btn').addEventListener('click', () => {
+      document.getElementById('sidebar').classList.toggle('open');
+    });
+
+    // عرض الرسائل في الواجهة
+    function renderMessages(msgs) {
+      messagesContainer.innerHTML = '';
+      const currentUser = usernameInput.value.trim();
+
+      msgs.forEach(msg => {
+        const isOutgoing = msg.user === currentUser;
+        const msgDiv = document.createElement('div');
+        msgDiv.className = `message ${isOutgoing ? 'outgoing' : 'incoming'}`;
+
+        const initial = msg.user ? msg.user[0].toUpperCase() : '؟';
+        const timeStr = msg.time || 'الآن';
+
+        msgDiv.innerHTML = `
+          <div class="avatar">${initial}</div>
+          <div class="msg-content">
+            <div class="msg-meta">
+              <strong>${escapeHTML(msg.user)}</strong>
+              <span>${timeStr}</span>
+            </div>
+            <div class="msg-bubble">${escapeHTML(msg.text)}</div>
+          </div>
+        `;
+        messagesContainer.appendChild(msgDiv);
+      });
+      messagesContainer.scrollTop = messagesContainer.scrollHeight;
+    }
+
+    function escapeHTML(str) {
+      return str.replace(/[&<>'"]/g, tag => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
+      }[tag]));
+    }
+
+    // تحميل الرسائل (من الكاش أولاً ثم تحديثها من Firebase)
+    function loadMessages() {
+      if (unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+
+      // 1. عرض النسخة المخزنة مؤقتاً فوراً
+      const cachedMsgs = getFromCache(currentChannel);
+      if (cachedMsgs) {
+        renderMessages(cachedMsgs);
+      } else if (!db) {
+        const initialMsgs = [...(defaultDemoMessages[currentChannel] || [])];
+        saveToCache(currentChannel, initialMsgs);
+        renderMessages(initialMsgs);
+      }
+
+      // 2. المزامنة الحية مع Firebase في حال تفعيله
+      if (db) {
+        const q = query(
+          collection(db, 'messages'),
+          where('channel', '==', currentChannel),
+          orderBy('createdAt', 'asc')
+        );
+        unsubscribe = onSnapshot(q, (snapshot) => {
+          const msgs = [];
+          snapshot.forEach(doc => {
+            const data = doc.data();
+            const timeStr = data.createdAt?.toDate
+              ? data.createdAt.toDate().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
+              : 'الآن';
+            msgs.push({ user: data.user, text: data.text, time: timeStr });
+          });
+          saveToCache(currentChannel, msgs);
+          renderMessages(msgs);
+        }, (err) => {
+          console.error("Firestore Error:", err);
+          alert("تأكد من تفعيل Firestore وإنشاء الفهرس المطلوب في وحدة تحكم Firebase.");
+        });
+      }
+    }
+
+    // إرسال رسالة جديدة
+    chatForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const text = messageInput.value.trim();
+      const user = usernameInput.value.trim() || 'مطور_مجهول';
+      if (!text) return;
+
+      messageInput.value = '';
+      const now = new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+
+      if (db) {
+        await addDoc(collection(db, 'messages'), {
+          user,
+          text,
+          channel: currentChannel,
+          createdAt: serverTimestamp()
+        });
+      } else {
+        const currentMsgs = getFromCache(currentChannel) || [];
+        currentMsgs.push({ user, text, time: now });
+        saveToCache(currentChannel, currentMsgs);
+        renderMessages(currentMsgs);
+      }
+    });
+
+    // إدارة نافذة إعدادات Firebase
+    const modal = document.getElementById('config-modal');
+    const configInput = document.getElementById('firebase-config-input');
+
+    document.getElementById('open-config-btn').addEventListener('click', () => modal.classList.add('open'));
+    document.getElementById('close-config-btn').addEventListener('click', () => modal.classList.remove('open'));
+
+    function connectFirebase(configObj) {
+      try {
+        const app = initializeApp(configObj);
+        db = getFirestore(app);
+        connectionBadge.textContent = 'متصل بـ Firebase';
+        connectionBadge.classList.add('live');
+        loadMessages();
+      } catch (err) {
+        alert('خطأ في تهيئة Firebase: تأكد من صحة البيانات المدخلة.');
+      }
+    }
+
+    document.getElementById('save-config-btn').addEventListener('click', () => {
+      try {
+        const raw = configInput.value.trim();
+        const parsed = JSON.parse(raw);
+        localStorage.setItem(CONFIG_KEY, JSON.stringify(parsed));
+        modal.classList.remove('open');
+        connectFirebase(parsed);
+      } catch (e) {
+        alert('صيغة JSON غير صحيحة. تأكد من وضع علامات التنصيص حول أسماء المفاتيح مثل "apiKey".');
+      }
+    });
+
+    // التهيئة عند فتح الصفحة
+    const savedConfig = localStorage.getItem(CONFIG_KEY);
+    if (savedConfig) {
+      configInput.value = savedConfig;
+      connectFirebase(JSON.parse(savedConfig));
+    } else {
+      loadMessages();
+    }
+  </script>
+</body>
+</html>
